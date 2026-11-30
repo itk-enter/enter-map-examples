@@ -558,6 +558,26 @@ a:focus-visible {
   font-weight: 600;
 }
 
+/* A new place: a small map of where it is, and the note on the items that
+ * are rejected with it. */
+.nyt-sted__kort {
+  height: 220px;
+  max-width: 480px;
+  border: 1px solid var(--aak-color-border);
+  border-radius: 4px;
+}
+
+.nyt-sted__kilde {
+  margin: 4px 0 12px;
+  color: var(--aak-color-muted);
+  font-size: 0.75rem;
+}
+
+.item__folger {
+  margin: 0;
+  color: var(--aak-color-muted);
+}
+
 /* Large enough to look for faces and number plates, never wider than the
  * column or taller than the screen. */
 .photo {

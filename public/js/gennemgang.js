@@ -36,6 +36,11 @@
   /* Whether the reviewer has tried to save the open contribution; from then on
    * each item's error follows its input instead of waiting for the next save. */
   let attempted = false;
+  /* The small map of a new place, removed before the detail is drawn again. */
+  let miniMap = null;
+
+  /* What a rejected new place says to the citizen about the rest. */
+  const WITH_PLACE = "Afvist sammen med stedet.";
 
   const ICONS = {
     map: '<path d="M14.106 5.553a2 2 0 0 0 1.788 0l3.659-1.83A1 1 0 0 1 21 4.619v12.764a1 1 0 0 1-.553.894l-4.553 2.277a2 2 0 0 1-1.788 0l-4.212-2.106a2 2 0 0 0-1.788 0l-3.659 1.83A1 1 0 0 1 3 19.381V6.618a1 1 0 0 1 .553-.894l4.553-2.277a2 2 0 0 1 1.788 0z"/><path d="M15 5.764v15"/><path d="M9 3.236v15"/>',
@@ -97,6 +102,10 @@
    * names and a title the reviewer can refer to. Same order as C.items(). */
   function entries(record) {
     const list = [];
+
+    if (record.newPlace) {
+      list.push({ key: "place", type: "place", item: record.newPlace, title: "Nyt sted" });
+    }
 
     record.changes.forEach(function (change, index) {
       list.push({ key: "change-" + index, type: "change", item: change, title: fieldOf(record, change.attribute).label });
@@ -254,10 +263,74 @@
     );
   }
 
+  /* Where the new place is, on a small map, and the places of the same type
+   * the citizen was shown near it and said it was not. The map is a picture
+   * of what the text says, so it is hidden from screen readers. */
+  function placeContent(record) {
+    const coordinates = record.newPlace.location.coordinates;
+    const lat = coordinates[1].toFixed(6);
+    const lon = coordinates[0].toFixed(6);
+    const nearby = record.newPlace.nearby || [];
+    const properties = record.newPlace.properties || { type: record.entityType };
+    const ownWords = [].concat(properties.category || [])[0] === window.PLACE_TYPES.OTHER;
+
+    return (
+      '<div class="nyt-sted__kort" id="nyt-sted-kort" aria-hidden="true"></div>' +
+      '<p class="nyt-sted__kilde">Kort: &copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>-bidragydere</p>' +
+      '<dl class="change">' +
+      "<dt>Type</dt><dd>" + esc(window.PLACE_TYPES.labelFor(record.entityType, properties)) +
+      (ownWords ? ' <span class="item__type">Fritekst: borgerens egne ord</span>' : "") + "</dd>" +
+      "<dt>Placering</dt><dd>" + lat + ", " + lon + ' · <a href="https://www.openstreetmap.org/?mlat=' + lat + "&amp;mlon=" + lon +
+      "#map=19/" + lat + "/" + lon + '" target="_blank" rel="noopener">Åbn i OpenStreetMap' + icon("external") +
+      '<span class="visually-hidden"> (åbner i en ny fane)</span></a></dd>' +
+      "<dt>Tæt på</dt><dd>" +
+      (nearby.length
+        ? "Borgeren fik vist " + plural(nearby.length, "sted", "steder") + " af samme slags og sagde, at det er et nyt: " +
+          nearby
+            .map(function (near) {
+              return esc(near.title) + ", " + near.metres + " m";
+            })
+            .join("; ")
+        : '<span class="muted">Ingen steder af samme slags</span>') +
+      "</dd>" +
+      "</dl>" +
+      '<p class="photo__rules">Godkend stedet, hvis det findes og ikke allerede er på kortet. ' +
+      "Afviser du stedet, afvises resten af bidraget med det.</p>"
+    );
+  }
+
+  function renderMiniMap(record) {
+    const host = document.getElementById("nyt-sted-kort");
+
+    if (!host) {
+      return;
+    }
+
+    const coordinates = record.newPlace.location.coordinates;
+
+    miniMap = L.map(host, {
+      zoomControl: false,
+      attributionControl: false,
+      dragging: false,
+      scrollWheelZoom: false,
+      doubleClickZoom: false,
+      boxZoom: false,
+      touchZoom: false,
+      keyboard: false,
+    }).setView([coordinates[1], coordinates[0]], 18);
+    L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", { maxZoom: 19 }).addTo(miniMap);
+    (record.newPlace.nearby || []).forEach(function (near) {
+      L.circleMarker([near.lat, near.lon], { radius: 6, color: "#595959", weight: 2, fillOpacity: 0.4, interactive: false }).addTo(miniMap);
+    });
+    L.circleMarker([coordinates[1], coordinates[0]], { radius: 9, color: "#12285e", weight: 3, fillOpacity: 0.6, interactive: false }).addTo(miniMap);
+  }
+
   function itemContent(record, entry) {
     const item = entry.item;
 
     switch (entry.type) {
+      case "place":
+        return placeContent(record);
       case "change": {
         const field = fieldOf(record, item.attribute);
         const current = C.format(field, item.previous);
@@ -361,6 +434,10 @@
     const record = selected();
 
     releasePhotos();
+    if (miniMap) {
+      miniMap.remove();
+      miniMap = null;
+    }
     attempted = false;
     renderedSignature = signature(record);
 
@@ -392,8 +469,11 @@
       '<span class="muted">Indsendt <time datetime="' + esc(record.createdAt) + '">' +
       esc(C.formatDateTime(record.createdAt)) + "</time></span>" +
       "</p>" +
-      '<p class="contribution__map"><a href="./bidrag.html#sted=' + encodeURIComponent(record.entityId) + '">' +
-      icon("map") + "Vis på kortet</a></p>" +
+      // A new place is on the map once it is approved, not before.
+      (!record.newPlace || C.approved(record.newPlace)
+        ? '<p class="contribution__map"><a href="./bidrag.html#sted=' + encodeURIComponent(record.entityId) + '">' +
+          icon("map") + "Vis på kortet</a></p>"
+        : "") +
       "</header>" +
       contributorBox(record) +
       (record.note
@@ -417,6 +497,9 @@
             "</h4>" +
             itemContent(record, entry) +
             (entry.item.review ? decisionRecord(entry.item.review) : decisionForm(entry, draft[entry.key] || {})) +
+            (!entry.item.review && record.newPlace && entry.type !== "place"
+              ? '<p class="item__folger" hidden>' + WITH_PLACE + "</p>"
+              : "") +
             "</li>"
           );
         })
@@ -430,6 +513,11 @@
         : "") +
       "</form>" +
       "</article>";
+
+    if (record.newPlace) {
+      renderMiniMap(record);
+    }
+    showFollowing(record);
   }
 
   /* Drafts and validation ---------------------------------------------------- */
@@ -453,13 +541,36 @@
     return "";
   }
 
+  /* A new place the reviewer is rejecting takes the rest with it. */
+  function placeRejected(record) {
+    const draft = (drafts[record.id] || {}).place;
+
+    return Boolean(record.newPlace && !record.newPlace.review && draft && draft.status === "rejected");
+  }
+
+  function entryProblem(record, key) {
+    return key !== "place" && placeRejected(record) ? "" : problem((drafts[record.id] || {})[key]);
+  }
+
+  /* While the new place is rejected, the other items need no decision of
+   * their own and say so instead. */
+  function showFollowing(record) {
+    const following = placeRejected(record);
+
+    detail.querySelectorAll(".item__folger").forEach(function (note) {
+      note.hidden = !following;
+      note.previousElementSibling.hidden = following;
+    });
+  }
+
   /* Shows the item's problem next to it, or clears it; the reason field is
    * marked invalid only when it is the reason that is missing. */
-  function showProblem(key, draft) {
+  function showProblem(record, key) {
     const id = "punkt-" + key;
     const error = document.getElementById(id + "-fejl");
     const textarea = document.getElementById(id + "-begrundelse");
-    const message = problem(draft);
+    const draft = (drafts[record.id] || {})[key];
+    const message = entryProblem(record, key);
 
     if (!error) {
       return;
@@ -480,7 +591,7 @@
   function updateSummary(record) {
     const summary = document.getElementById("opsummering");
     const left = openEntries(record).filter(function (entry) {
-      return problem((drafts[record.id] || {})[entry.key]);
+      return entryProblem(record, entry.key);
     }).length;
 
     if (!summary) {
@@ -511,12 +622,17 @@
       const reason = target.closest(".decision").querySelector(".decision__reason");
 
       reason.hidden = draft.status !== "rejected";
+      if (key === "place") {
+        showFollowing(record);
+      }
     } else {
       draft.reason = target.value;
     }
 
     if (attempted) {
-      showProblem(key, draft);
+      openEntries(record).forEach(function (entry) {
+        showProblem(record, entry.key);
+      });
       updateSummary(record);
     }
   }
@@ -536,9 +652,9 @@
     attempted = true;
     statusLine.textContent = "";
     open.forEach(function (entry) {
-      const message = problem((drafts[record.id] || {})[entry.key]);
+      const message = entryProblem(record, entry.key);
 
-      showProblem(entry.key, (drafts[record.id] || {})[entry.key]);
+      showProblem(record, entry.key);
       if (message && !first) {
         first = { entry: entry, message: message };
       }
@@ -558,9 +674,10 @@
 
     const at = new Date().toISOString();
     const button = event.target.querySelector('button[type="submit"]');
+    const following = placeRejected(record);
 
     open.forEach(function (entry) {
-      const draft = drafts[record.id][entry.key];
+      const draft = following && entry.key !== "place" ? { status: "rejected", reason: WITH_PLACE } : drafts[record.id][entry.key];
 
       entry.item.review = {
         status: draft.status,

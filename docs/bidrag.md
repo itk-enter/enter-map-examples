@@ -130,6 +130,57 @@ source.
 - **The stars are in the text colour**, not gold: the accent marks primary
   actions and the status colours are taken.
 
+## A new place
+
+"Tilføj et nyt sted", next to the "Resultater" heading, adds a place that is
+not on the map, in three steps:
+
+1. **What.** Handicapparkering, toilet, bench or "Noget andet". The three are
+   the popular types and are radio buttons. "Noget andet" shows the other
+   types, with a search that narrows them as you type, and "Den er ikke på
+   listen", which asks for the type in the user's own words.
+2. **Where.** A pin stays in the middle of the map, and the user moves the map
+   until the pin is on the place. This works by touch, with the mouse and with
+   the arrow keys. An address search and "Brug min position" move the map
+   there first. The map zooms to 18 (about half a metre per pixel), so the
+   point is precise. On a phone the step is a sheet under the map.
+3. **Details.** Every field of the type, with the same controls as for an
+   existing place, and a photo. All are optional: the type and the location
+   are enough to send.
+
+Before step 3, the places of the same type within 25 m of the pin are listed
+as "Er det et af disse steder?". Picking one opens it in the usual flow, so a
+bench on the map is corrected, not added twice. The MitID login comes after
+the location, and the preview and the receipt are the same as for a
+suggestion.
+
+The place gets its own id, `urn:ngsi-ld:<type>:citizen-<uuid>`. Its record
+has a `newPlace` with the location as a GeoJSON point and the places that were
+listed near it. On the review page "Nyt sted" comes first, with a small map,
+the coordinates and those places. Rejecting it rejects the rest of the
+contribution, with the reason "Afvist sammen med stedet."; approving it puts
+the place on the map with its approved values, credited "Nyt sted, tilføjet
+af …" and with "Borgerbidrag" as its source. Until then it is only under
+"Mine bidrag", as on Google Maps.
+
+### Other types
+
+`public/js/maps/place-types.js` lists the types, each with the
+OpenStreetMap tag it matches: drinking water, defibrillator, ramp, elevator,
+charging station, bicycle parking, waste basket, playground, dog park,
+shelter and hearing loop. Which types are popular is set by hand in that
+file; in production it would follow how often each type is added. A long
+list is narrowed with a search rather than shown as a select, as the rule
+for choices above says.
+
+A type other than the three is a Smart Data Models `PointOfInterest`, with
+the type as `category`, a name, a description and a photo. A type in the
+user's own words has the category `other` and the words in
+`additionalInformation.otherType`, a name chosen here. The review page shows
+it as "Fritekst". The duplicate check compares only places of the same
+category, and a type in the user's own words is not checked. Approved, these
+places go on the map under "Andre steder".
+
 ## Attribution
 
 A contribution records who gave it, in two ways:
@@ -155,6 +206,8 @@ The record shape is documented at the top of `public/js/contributions.js`.
 | Contributions in the browser's IndexedDB, tabs synced with a BroadcastChannel | An API in front of Enter that stores contributions and photos, limits how often one person can contribute, and checks input on the server. |
 | Anyone can open the review page | Staff login, and a decision on who reviews which data, how fast, and how the contributor hears the result. |
 | Approved values laid over the snapshot in the browser | Citizen contributions as a source of their own in Enter, merged like OpenStreetMap and MTM, with provenance on each attribute: NGSI-LD properties of properties (who, when) or a `datasetId` per source. Enter also has to decide which source wins when a register and a citizen disagree. |
+| Approved new places added to the snapshot in the browser | A place created in Enter as an entity of the citizen source, which the merge then matches against the registers and OpenStreetMap. The 25 m check before sending is a guess, and is no substitute for that match. |
+| A hand-made list of types, with `PointOfInterest` for the rest | A list of types Enter supports, and a decision on which model each one gets. Enter does not have `PointOfInterest` today, as far as this demo knows. Types in citizens' own words show which types are missing. |
 | EXIF dropped in the browser | Also dropped on the server, which cannot trust the browser. Faces and licence plates blurred automatically before a person reviews the photo; the browser's `FaceDetector` is not generally available. |
 | Photo rules shown, not enforced | A licence for published photos (for example CC BY 4.0 under the display name, or rights to the municipality), and a way to withdraw a photo. |
 | Consent to show the name is a checkbox | A legal basis under GDPR for keeping the identity, a retention period, and a way to withdraw consent to the name being shown. |
@@ -164,6 +217,8 @@ The record shape is documented at the top of `public/js/contributions.js`.
 - A draft lives in memory: reloading the page loses it.
 - A place shows the newest approved photo, with a count when there are more.
 - An approved closure puts a notice on the place; the place stays on the map.
+- A new place shows on the map only once it is approved; until then the
+  contributor sees it only under "Mine bidrag".
 - A message ("Andet") is reviewed but not shown on the map.
 - A place shows the three newest approved comments and says how many there
   are; there is no way to read the rest, sort or report a comment.

@@ -25,8 +25,9 @@
           Mangler der noget om en handicapparkering, et toilet eller en bænk,
           eller er noget forkert? Vælg stedet, og tryk Tilføj eller ret
           oplysninger. Du kan udfylde det, der mangler, rette det, der er
-          forkert, tilføje et foto eller melde stedet lukket. Forslag bliver
-          gennemgået, før de vises på kortet, med dit navn, hvis du vil.
+          forkert, tilføje et foto eller melde stedet lukket. Mangler stedet
+          helt, så tryk Tilføj et nyt sted. Forslag bliver gennemgået, før de
+          vises på kortet, med dit navn, hvis du vil.
         </p>
         <p class="page-intro__demo">
           Demo: Login er ikke rigtigt, og forslag gemmes kun i din browser.
@@ -89,11 +90,18 @@
           </div>
 
           <div class="panel__liste">
-            <div class="panel__hoved">
+            <div class="panel__hoved panel__hoved--handling">
               <h2 id="liste-overskrift" class="panel__overskrift">Resultater</h2>
               <p class="panel__antal">
                 <span id="resultatantal">…</span> i kortudsnittet
               </p>
+              <button type="button" class="knap knap--kontur knap--lille panel__ny" id="ny-sted">
+                <svg class="ikon" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor"
+                  stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M5 12h14" /><path d="M12 5v14" />
+                </svg>
+                Tilføj et nyt sted
+              </button>
             </div>
             <ul class="liste" aria-labelledby="liste-overskrift"></ul>
             <p class="liste__tom" hidden>
@@ -117,6 +125,8 @@
     <script src="./js/maps/parking-spot.js"></script>
     <script src="./js/maps/public-toilet.js"></script>
     <script src="./js/maps/bench.js"></script>
+    <script src="./js/maps/place-types.js"></script>
+    <script src="./js/maps/point-of-interest.js"></script>
     <script src="./js/adressevaelger.js"></script>
     <script src="./js/contributions.js"></script>
     <script src="./js/contribute.js"></script>

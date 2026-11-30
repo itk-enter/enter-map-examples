@@ -20,6 +20,13 @@
  *       authMethod: "mitid",
  *       assurance: "substantial",           // NSIS level of the login
  *     },
+ *     newPlace: {                           // a place that is not on the map
+ *       location,                           // GeoJSON Point, WGS84
+ *       properties,                         // its type, and for a
+ *                                           // PointOfInterest its category
+ *       nearby: [{ id, title, lat, lon, metres }], // shown, and declined
+ *       review,
+ *     } | null,
  *     changes: [{ attribute, previous, value, incorrect, review }],
  *     closure: { value: "removed" | "temporarilyClosed", review } | null,
  *     message: { text, review } | null,     // "Skriv om noget andet"
@@ -32,6 +39,10 @@
  * `review` is null until decided, then { status: "approved" | "rejected",
  * reason, by, at }. A change with `incorrect` says the current value is wrong
  * without giving the right one; approved, it removes the value.
+ *
+ * A new place gets an id of its own, `urn:ngsi-ld:<type>:citizen-<uuid>`.
+ * It is on the map once `newPlace` is approved, with the approved changes
+ * as its properties. Rejecting the place rejects the rest with it.
  *
  * A rating is a contribution of its own, with no changes or photos. A
  * person's newest approved rating of a place is the one that counts; an
@@ -49,6 +60,7 @@ window.CONTRIBUTIONS = (function () {
     ParkingSpot: window.PARKING_SPOT,
     PublicToilet: window.PUBLIC_TOILET,
     Bench: window.BENCH,
+    PointOfInterest: window.POINT_OF_INTEREST,
   };
 
   const CLOSURES = {
@@ -156,6 +168,7 @@ window.CONTRIBUTIONS = (function () {
   /* Everything in a contribution that is approved or rejected on its own. */
   function items(record) {
     return []
+      .concat(record.newPlace ? [record.newPlace] : [])
       .concat(record.changes)
       .concat(record.closure ? [record.closure] : [])
       .concat(record.message ? [record.message] : [])
@@ -191,6 +204,9 @@ window.CONTRIBUTIONS = (function () {
   function summary(record) {
     const parts = [];
 
+    if (record.newPlace) {
+      parts.push("et nyt sted");
+    }
     if (record.changes.length) {
       parts.push(record.changes.length + (record.changes.length === 1 ? " oplysning" : " oplysninger"));
     }
