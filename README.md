@@ -14,7 +14,7 @@ they exist to show what the same page costs on three different stacks.
 | `toiletter.html`  | Toilets from three sources on one map: `osm-public-toilet`, `mtm_spatialmaps-toilet-city`, `mtm_spatialmaps-toilet-other` |
 | `toiletter-samlet.html` | Toilets from Enter's merged source `merged-public-toilets`, each toilet once |
 | `faciliteter.html` | Merged handicap parking (`merged-handicap-parking-spots`), merged toilets (`merged-public-toilets`) and benches (`osm-bench`) on one map |
-| `bidrag.html`     | The places of `faciliteter.html` with "Tilføj eller ret oplysninger": a list of what can be added or corrected, a mock MitID login, photos and closure reports, see [Collecting information from citizens](#collecting-information-from-citizens) |
+| `bidrag.html`     | The places of `faciliteter.html` with "Tilføj eller ret oplysninger": a list of what can be added or corrected, a mock MitID login, photos and closure reports, and "Tilføj et nyt sted" for a place that is missing, see [Collecting information from citizens](#collecting-information-from-citizens) |
 | `bidrag-gennemgang.html` | Mock back office where the contributions are approved or rejected |
 | `septima.html`    | Handicapparkering and hundeskove on Septima Widget, styled to the prototype |
 | `parkering.html`  | Handicapparkering alone, with "find nærmeste"               |
@@ -67,15 +67,19 @@ glyph, and `describe`, which turns a feature's properties into the row and the
 detail view. With `showSource: true` each row also says which source it came
 from, for pages that put several sources side by side. The text for a data
 model shared by several pages lives in its own file — `parking-spot.js`,
-`public-toilet.js`, `bench.js` — loaded before the page's file. The same file
-lists the model's `fields`: what a citizen can add or correct on
-`bidrag.html`, with a type and, for a choice, its values.
+`public-toilet.js`, `bench.js`, `point-of-interest.js` — loaded before the
+page's file. The same file lists the model's `fields`: what a citizen can add
+or correct on `bidrag.html`, with a type and, for a choice, its values.
+`place-types.js` lists the types of place a citizen can add, which ones are
+popular, and the OpenStreetMap tag each one matches. A source with no `url`
+starts empty.
 
 A page can extend the build with `plugins`, functions that get an `app` object
 before the data loads: `transform` to change a feature's properties before they
-are described, `rebuild` and `openDetail` to draw again, and an
-`enter-map:detail` event each time a place opens. `bidrag.html` is the only
-page that uses them.
+are described, `features` to add features to a source, `rebuild` and
+`openDetail` to draw again, `openPanel` to open the overlay with no place, the
+Leaflet `map`, and an `enter-map:detail` event each time a place opens.
+`bidrag.html` is the only page that uses them.
 
 ## Collecting information from citizens
 
@@ -102,6 +106,12 @@ Every place also has a 5-star rating with an optional comment. Choosing stars
 leads to the MitID login and a form with the guidelines for comments; the
 stars and the comment are reviewed separately before they count and show, and
 each person's newest approved rating per place is the one that counts.
+
+A place that is not on the map is added with "Tilføj et nyt sted": choose the
+type, move the map until the pin is on the place, and fill in what you know.
+Places of the same type near the pin are shown first, so a place on the map
+is corrected rather than added twice. An approved new place joins the map
+with its approved values.
 
 It is a mock throughout: the login is not real, and contributions are kept in
 the browser's IndexedDB, not sent anywhere. [docs/bidrag.md](docs/bidrag.md)
@@ -284,6 +294,8 @@ Everything else is in the configuration.
 | `public/js/adressevaelger.js`        | Address search on Adressevælger, shared by the map search and the contribution form |
 | `public/js/maps/*.js`                | What each Leaflet page shows: sources, markers, row and detail text |
 | `public/js/maps/public-toilet.js`    | Row and detail text for the PublicToilet model, shared by the toilet pages |
+| `public/js/maps/place-types.js`      | The types of place a citizen can add on `bidrag.html`, popular ones first |
+| `public/js/maps/point-of-interest.js` | Row and detail text for the PointOfInterest model: added places of the other types |
 | `public/js/contributions.js`         | Contribution store and helpers shared by `bidrag.html` and the review page |
 | `public/js/contribute.js`            | The contribution flow, a plugin for the Leaflet build              |
 | `public/js/gennemgang.js`            | The review page                                                   |

@@ -20,6 +20,16 @@ window.CONTRIBUTE = (function () {
   const MAX_PHOTOS = 3;
   const PHOTO_EDGE = 1600;
 
+  /* A new place: the map zooms to this to place it, about half a metre per
+   * pixel in Aarhus, and the places of the same type within NEARBY_METRES of
+   * the pin are shown first, so the same bench is not added twice.
+   * shortcut: 25 m is a guess, not tested against real duplicates; tune it
+   * once Enter has citizen-added places to compare. */
+  const LOCATE_ZOOM = 18;
+  const NEARBY_METRES = 25;
+  const NEARBY_SHOWN = 5;
+  const NEW_STEPS = 3;
+
   /* Two made-up people to log in as. A real MitID login goes through
    * NemLog-in and returns a pseudonym and a name, never a CPR number. */
   const DEMO_PEOPLE = [
@@ -59,6 +69,9 @@ window.CONTRIBUTE = (function () {
     info: '<circle cx="12" cy="12" r="10"/><path d="M12 16v-4"/><path d="M12 8h.01"/>',
     user: '<path d="M19 21v-2a4 4 0 0 0-4-4H9a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/>',
     alert: '<path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3"/><path d="M12 9v4"/><path d="M12 17h.01"/>',
+    pin: '<path d="M20 10c0 4.993-5.539 10.193-7.399 11.799a1 1 0 0 1-1.202 0C9.539 20.193 4 14.993 4 10a8 8 0 0 1 16 0"/><circle cx="12" cy="10" r="3"/>',
+    locate:
+      '<line x1="2" x2="5" y1="12" y2="12"/><line x1="19" x2="22" y1="12" y2="12"/><line x1="12" x2="12" y1="2" y2="5"/><line x1="12" x2="12" y1="19" y2="22"/><circle cx="12" cy="12" r="7"/><circle cx="12" cy="12" r="3"/>',
   };
 
   function icon(name) {
@@ -91,14 +104,28 @@ window.CONTRIBUTE = (function () {
   /* The step on show, or null while the overlay shows the place itself. */
   let view = null;
 
+  /* The new place being made, kept while the page is open like a draft: its
+   * type, where it is, and the places near it. Null until one is started. */
+  let newPlace = null;
+  /* What the user has chosen in the type step, kept like the new place:
+   * `choice` is a popular type's key or "andet"; under "andet", `other` is a
+   * type's key, or OTHER for a type in the user's words, in `text`. */
+  let typeChoice = emptyTypeChoice();
+  /* The pin in the middle of the map while the user places it, and the
+   * marker that shows the place on the map in the steps after. */
+  let centrePin = null;
+  let newMarker = null;
+
   /* Plugin ----------------------------------------------------------------- */
 
   function plugin(instance) {
     app = instance;
     app.transform = transform;
+    app.features = features;
 
     document.addEventListener("enter-map:detail", function (event) {
       view = null;
+      syncMap();
       decorateDetail(event.detail.place);
     });
 
@@ -116,12 +143,41 @@ window.CONTRIBUTE = (function () {
         startRating(app.selected(), Number(event.target.value));
       }
     });
+    // The same from the map, where focus is while a new place is placed.
+    document.addEventListener(
+      "keydown",
+      function (event) {
+        if (event.key === "Escape" && view && !host.contains(event.target)) {
+          event.stopPropagation();
+          back();
+        }
+      },
+      true,
+    );
     host.addEventListener("pointerdown", function (event) {
       starPointer = Boolean(event.target.closest(".vurdering__giv .stjerne"));
     });
     host.addEventListener("click", onClick);
     host.addEventListener("input", onInput);
     host.addEventListener("change", onChange);
+
+    centrePin = document.createElement("div");
+    centrePin.className = "ny-naal";
+    centrePin.hidden = true;
+    centrePin.innerHTML =
+      '<svg viewBox="0 0 32 44" width="32" height="44" aria-hidden="true">' +
+      '<path d="M16 1.5C8 1.5 1.5 7.9 1.5 15.9 1.5 26.6 16 42.5 16 42.5S30.5 26.6 30.5 15.9C30.5 7.9 24 1.5 16 1.5z" ' +
+      'fill="#e53935" stroke="#fff" stroke-width="2"/>' +
+      '<circle cx="16" cy="16" r="5.5" fill="#fff"/></svg>';
+    app.map.getContainer().appendChild(centrePin);
+
+    const newButton = document.getElementById("ny-sted");
+
+    if (newButton) {
+      newButton.addEventListener("click", function () {
+        startNew(newButton);
+      });
+    }
 
     C.onChange(refresh);
     window.addEventListener("hashchange", openFromHash);
@@ -203,6 +259,34 @@ window.CONTRIBUTE = (function () {
     }, properties);
   }
 
+  /* Approved new places join their source, as features with no properties
+   * but their type; `transform` then lays the approved values on them. */
+  function features(list, source) {
+    const added = records
+      .filter(function (record) {
+        return record.newPlace && C.approved(record.newPlace) && record.entityType === source.type;
+      })
+      .map(function (record) {
+        return {
+          type: "Feature",
+          id: record.entityId,
+          geometry: record.newPlace.location,
+          properties: Object.assign({ type: record.entityType }, record.newPlace.properties),
+        };
+      });
+
+    return added.length ? list.concat(added) : list;
+  }
+
+  /* The contribution that added the place, once it is approved. */
+  function approvedCreation(entityId) {
+    return (
+      (byEntity.get(entityId) || []).find(function (record) {
+        return record.newPlace && C.approved(record.newPlace);
+      }) || null
+    );
+  }
+
   /* The newest approved change per attribute, with its record. */
   function approvedChanges(entityId) {
     const result = new Map();
@@ -281,7 +365,27 @@ window.CONTRIBUTE = (function () {
     decoratePhoto(host, place);
     decorateClosure(body, place);
 
+    const created = approvedCreation(place.id);
+
+    if (created) {
+      body.querySelector(".detalje__title").insertAdjacentHTML(
+        "afterend",
+        '<p class="bidrag-kredit">' +
+          icon("user") +
+          "<span>Nyt sted, tilføjet af " +
+          esc(C.publicName(created.contributor)) +
+          " · " +
+          esc(C.formatDate(created.newPlace.review.at)) +
+          "</span></p>",
+      );
+    }
+
     approvedChanges(place.id).forEach(function (entry, attribute) {
+      // The values the place came with are credited by "Nyt sted, tilføjet af".
+      if (entry.record === created) {
+        return;
+      }
+
       const field = C.field(entityType(place), attribute);
       const verb = entry.change.incorrect
         ? "Fjernet efter besked fra"
@@ -306,10 +410,13 @@ window.CONTRIBUTE = (function () {
     });
 
     // Citizens are a source like the registers, so the source line says so
-    // once anything they gave is on the place.
+    // once anything they gave is on the place, and on a place they added,
+    // that they are the source.
     const source = body.querySelector('.detalje__section[data-attribute="seeAlso"]');
 
-    if (source && (approvedChanges(place.id).size || approvedPhotos(place.id).length || approvedClosure(place.id))) {
+    if (source && created) {
+      source.querySelector("p").textContent = "Borgerbidrag, gennemgået af Aarhus Kommune";
+    } else if (source && (approvedChanges(place.id).size || approvedPhotos(place.id).length || approvedClosure(place.id))) {
       source.insertAdjacentHTML(
         "beforeend",
         '<p class="bidrag-kredit">' + icon("user") + "<span>Og borgerbidrag, gennemgået af Aarhus Kommune</span></p>",
@@ -810,9 +917,23 @@ window.CONTRIBUTE = (function () {
     };
   }
 
+  /* A new place has nothing to choose from a list: its form holds every
+   * field of its type, and a photo, from the start. */
   function draftFor(place) {
     if (!drafts.has(place.id)) {
-      drafts.set(place.id, emptyDraft());
+      const draft = emptyDraft();
+
+      if (place.isNew) {
+        draft.items = C.fields(entityType(place))
+          .filter(function (field) {
+            return !field.when;
+          })
+          .map(function (field) {
+            return "field:" + field.attribute;
+          })
+          .concat(["photo"]);
+      }
+      drafts.set(place.id, draft);
     }
 
     return drafts.get(place.id);
@@ -938,6 +1059,11 @@ window.CONTRIBUTE = (function () {
    * filled in wrongly counts too, so the button can say what is wrong with
    * it rather than stay disabled for a reason the user cannot see. */
   function hasContent(place, draft) {
+    // A new place is something to send by itself.
+    if (place.isNew) {
+      return true;
+    }
+
     const result = collect(place, draft);
     const fieldErrors = Object.keys(result.errors).filter(function (id) {
       return id.indexOf("felt-") === 0;
@@ -1154,13 +1280,16 @@ window.CONTRIBUTE = (function () {
   /* One step in the overlay: a bar with the way back and the close button,
    * then the step. Focus goes to the step's heading, or to `focus`. */
   function renderStep(step, html, options) {
+    const isNew = view.flow === "new";
     const backLabels = {
       choose: "Tilbage til stedet",
-      login: view.flow === "rating" ? "Tilbage til stedet" : "Tilbage til listen",
+      locate: "Tilbage",
+      nearby: "Flyt nålen",
+      login: view.flow === "rating" ? "Tilbage til stedet" : isNew ? "Tilbage" : "Tilbage til listen",
       mitid: "Tilbage",
-      form: "Tilbage til listen",
+      form: isNew ? "Flyt nålen" : "Tilbage til listen",
       preview: "Tilbage til forslaget",
-      mine: "Tilbage til stedet",
+      mine: isNew ? "Tilbage" : "Tilbage til stedet",
       rating: "Tilbage til stedet",
     };
 
@@ -1177,6 +1306,8 @@ window.CONTRIBUTE = (function () {
       html +
       "</div></div>";
 
+    syncMap();
+
     const target = options && options.focus ? document.getElementById(options.focus) : null;
 
     (target || app.detailHost.querySelector(".bidrag__titel")).focus();
@@ -1188,11 +1319,24 @@ window.CONTRIBUTE = (function () {
   }
 
   function back() {
-    if (view.step === "mitid") {
+    const step = view.step;
+    const isNew = view.flow === "new";
+
+    if (step === "mitid") {
       showLogin();
-    } else if (view.step === "preview") {
+    } else if (step === "preview") {
       showForm();
-    } else if (view.step === "login" || view.step === "form") {
+    } else if (isNew && step === "locate") {
+      showType();
+    } else if (isNew && (step === "nearby" || step === "form")) {
+      showLocate();
+    } else if (isNew && step === "login") {
+      if (view.place.nearby.length) {
+        showNearby();
+      } else {
+        showLocate();
+      }
+    } else if (step === "login" || step === "form") {
       if (view.flow === "rating") {
         backToPlace();
       } else {
@@ -1203,14 +1347,35 @@ window.CONTRIBUTE = (function () {
     }
   }
 
+  /* A new place is not on the map yet, so there is no place to go back to. */
   function backToPlace() {
     const place = view.place;
+
+    if (!place || place.isNew) {
+      closeFlow();
+
+      return;
+    }
 
     view = null;
     app.openDetail(place);
   }
 
+  function closeFlow() {
+    view = null;
+    syncMap();
+    app.closeDetail();
+  }
+
   function placeHeader(place) {
+    if (place.isNew) {
+      return (
+        '<p class="bidrag__sted"><strong>' +
+        esc(place.typeLabel) +
+        "</strong><br />Nyt sted, vist med en nål på kortet</p>"
+      );
+    }
+
     return (
       '<p class="bidrag__sted"><strong>' +
       esc(place.title) +
@@ -1225,13 +1390,423 @@ window.CONTRIBUTE = (function () {
     );
   }
 
+  /* New place --------------------------------------------------------------- */
+
+  /* "Trin 2 af 3" above the heading of each step of a new place. */
+  function stepNumber(number) {
+    return '<p class="bidrag__trin">Trin ' + number + " af " + NEW_STEPS + "</p>";
+  }
+
+  function emptyTypeChoice() {
+    return { choice: "", other: "", text: "", query: "" };
+  }
+
+  /* A stand-in for a place that is not on the map, so the form, the preview
+   * and the draft work on it as on any other. A type without a model of its
+   * own is a PointOfInterest, with the type as its category. */
+  function newPlaceFor(key, text, from) {
+    const types = window.PLACE_TYPES;
+    const type = types.find(key);
+    const model = type && type.model ? type.model : "PointOfInterest";
+    const source = app.config.sources.find(function (candidate) {
+      return candidate.type === model;
+    });
+    const properties =
+      model === "PointOfInterest"
+        ? Object.assign({ type: model, category: [key] }, text ? { additionalInformation: { otherType: text } } : {})
+        : { type: model };
+
+    return Object.assign(source.describe(properties), {
+      id: "urn:ngsi-ld:" + model + ":citizen-" + crypto.randomUUID(),
+      isNew: true,
+      kind: source.kind,
+      source: source,
+      typeKey: key,
+      typeText: text,
+      typeLabel: types.labelFor(model, properties),
+      properties: properties,
+      lat: from ? from.lat : null,
+      lon: from ? from.lon : null,
+      nearby: [],
+    });
+  }
+
+  function startNew(button) {
+    app.openPanel(button);
+    view = { step: null, place: newPlace, flow: "new", focus: null, errors: {} };
+    showType();
+  }
+
+  /* The popular types as radio buttons, and "Noget andet" for the rest: more
+   * than a few, so a search narrows them, and a type that is not on the list
+   * can be put in the user's own words. */
+  function showType(options) {
+    const errors = view.errors;
+    const types = window.PLACE_TYPES.types;
+    const other = typeChoice.choice === "andet";
+
+    view.place = newPlace;
+
+    if (storeFailed) {
+      renderStep(
+        "type",
+        '<h3 class="bidrag__titel" tabindex="-1">Tilføj et nyt sted</h3>' +
+          '<p class="bidrag-besked bidrag-besked--fejl">' +
+          icon("alert") +
+          "<span>Du kan ikke tilføje et sted i denne browser, fordi den ikke giver adgang til at gemme data lokalt.</span></p>",
+      );
+
+      return;
+    }
+
+    renderStep(
+      "type",
+      stepNumber(1) +
+        '<h3 class="bidrag__titel" tabindex="-1">Tilføj et nyt sted</h3>' +
+        "<p>Mangler der et sted på kortet? Fortæl os, hvad det er, og hvor det er. Vi gennemgår det, før det kommer på kortet.</p>" +
+        '<fieldset class="felt valg" id="ny-type" tabindex="-1"' + describedBy("ny-type", errors) + ">" +
+        "<legend>Hvad vil du tilføje?</legend>" +
+        '<div class="valg__muligheder valg__muligheder--stablet">' +
+        types
+          .filter(function (type) {
+            return type.popular;
+          })
+          .map(function (type, index) {
+            return radio("ny-type", "ny-type-" + index, type.key, type.label, typeChoice.choice === type.key, "data-type-choice");
+          })
+          .join("") +
+        radio("ny-type", "ny-type-andet", "andet", "Noget andet", other, "data-type-choice") +
+        "</div>" +
+        errorText("ny-type", errors) +
+        "</fieldset>" +
+        (other ? otherTypes(errors) : "") +
+        '<div class="bidrag-send">' +
+        '<button type="button" class="knap knap--primaer" data-action="new-type">Videre</button>' +
+        "</div>",
+      options,
+    );
+  }
+
+  function otherTypes(errors) {
+    const OTHER = window.PLACE_TYPES.OTHER;
+    const rest = window.PLACE_TYPES.types
+      .filter(function (type) {
+        return !type.popular;
+      })
+      .sort(function (a, b) {
+        return a.label.localeCompare(b.label, "da");
+      });
+    const shown = rest.filter(matchesQuery);
+
+    return (
+      '<div class="felt">' +
+      '<label for="ny-type-soeg">Søg efter en type</label>' +
+      '<input id="ny-type-soeg" type="search" autocomplete="off" aria-describedby="ny-type-antal" data-type-query value="' +
+      esc(typeChoice.query) + '" />' +
+      '<p class="felt__hjaelp" id="ny-type-antal" role="status">' + countText(shown.length, rest.length) + "</p>" +
+      "</div>" +
+      '<fieldset class="felt valg" id="ny-andet" tabindex="-1"' + describedBy("ny-andet", errors) + ">" +
+      "<legend>Hvilken type?</legend>" +
+      '<div class="valg__muligheder valg__muligheder--stablet">' +
+      rest
+        .map(function (type, index) {
+          return radio(
+            "ny-andet",
+            "ny-andet-" + index,
+            type.key,
+            type.label,
+            typeChoice.other === type.key,
+            'data-type-other data-label="' + esc(type.label.toLowerCase()) + '"',
+            shown.indexOf(type) === -1,
+          );
+        })
+        .join("") +
+      radio("ny-andet", "ny-andet-egen", OTHER, "Den er ikke på listen", typeChoice.other === OTHER, "data-type-other") +
+      "</div>" +
+      errorText("ny-andet", errors) +
+      "</fieldset>" +
+      (typeChoice.other === OTHER
+        ? textField("ny-andet-tekst", "Hvad er det?", typeChoice.text, errors["ny-andet-tekst"], {
+            data: "data-type-text",
+            maxlength: 100,
+            hint: "Fx Bænkebord eller Badebro.",
+          })
+        : "")
+    );
+  }
+
+  function matchesQuery(type) {
+    return type.label.toLowerCase().indexOf(typeChoice.query.trim().toLowerCase()) !== -1;
+  }
+
+  function countText(shown, total) {
+    return shown === total ? total + " typer" : "Viser " + shown + " af " + total + " typer";
+  }
+
+  /* The search narrows the list in place, so focus and what is typed stay. */
+  function filterTypes() {
+    let shown = 0;
+    const options = app.detailHost.querySelectorAll("[data-label]");
+
+    options.forEach(function (input) {
+      const hidden = input.dataset.label.indexOf(typeChoice.query.trim().toLowerCase()) === -1;
+
+      input.closest(".valg__mulighed").hidden = hidden;
+      shown += hidden ? 0 : 1;
+    });
+    app.detailHost.querySelector("#ny-type-antal").textContent = countText(shown, options.length);
+  }
+
+  /* A new type starts a new place; the same type keeps the place, where it
+   * is and what is typed for it. */
+  function chooseType() {
+    const OTHER = window.PLACE_TYPES.OTHER;
+    const errors = {};
+
+    if (!typeChoice.choice) {
+      errors["ny-type"] = "Vælg hvad du vil tilføje.";
+    } else if (typeChoice.choice === "andet" && !typeChoice.other) {
+      errors["ny-andet"] = "Vælg en type, eller vælg Den er ikke på listen.";
+    } else if (typeChoice.choice === "andet" && typeChoice.other === OTHER && !typeChoice.text.trim()) {
+      errors["ny-andet-tekst"] = "Skriv hvad det er.";
+    }
+
+    view.errors = errors;
+    if (Object.keys(errors).length) {
+      showType({ focus: Object.keys(errors)[0] });
+
+      return;
+    }
+
+    const key = typeChoice.choice === "andet" ? typeChoice.other : typeChoice.choice;
+    const text = key === OTHER ? typeChoice.text.trim() : "";
+
+    if (!newPlace || newPlace.typeKey !== key || newPlace.typeText !== text) {
+      if (newPlace) {
+        discardDraft(newPlace);
+      }
+      newPlace = newPlaceFor(key, text, newPlace);
+    }
+    view.place = newPlace;
+    showLocate();
+  }
+
+  function showLocate() {
+    const place = view.place;
+    const map = app.map;
+
+    if (place.lat !== null) {
+      map.setView([place.lat, place.lon], Math.max(map.getZoom(), LOCATE_ZOOM));
+    } else if (map.getZoom() < LOCATE_ZOOM) {
+      map.setZoom(LOCATE_ZOOM);
+    }
+
+    renderStep(
+      "locate",
+      stepNumber(2) +
+        '<h3 class="bidrag__titel" tabindex="-1">Hvor er stedet?</h3>' +
+        "<p>Flyt kortet, så nålen i midten står præcis på stedet. Træk i kortet, eller vælg kortet og brug piletasterne.</p>" +
+        '<div class="felt felt--adresse">' +
+        '<label for="ny-adresse">Find en adresse</label>' +
+        '<input id="ny-adresse" type="text" role="combobox" autocomplete="off" aria-autocomplete="list" ' +
+        'aria-expanded="false" aria-controls="ny-adresse-forslag" aria-describedby="ny-adresse-hjaelp" />' +
+        '<ul id="ny-adresse-forslag" class="forslag" role="listbox" aria-label="Forslag" hidden></ul>' +
+        '<p class="felt__hjaelp" id="ny-adresse-hjaelp">Kortet flytter sig til adressen. Flyt det derefter, så nålen står på stedet.</p>' +
+        "</div>" +
+        ("geolocation" in navigator
+          ? '<button type="button" class="knap knap--sekundaer knap--lille" data-action="locate-me">' + icon("locate") + "Brug min position</button>"
+          : "") +
+        '<p class="felt__hjaelp" id="ny-placering-status" role="status"></p>' +
+        '<div class="bidrag-send">' +
+        '<button type="button" class="knap knap--primaer" data-action="new-here">' + icon("pin") + "Stedet er her</button>" +
+        "</div>",
+    );
+
+    // On a phone the overlay is a sheet under the map while the user places
+    // the pin, and the map has to be in view above it.
+    if (window.matchMedia("(max-width: 820px)").matches) {
+      map.getContainer().scrollIntoView({ block: "start" });
+    }
+
+    const input = app.detailHost.querySelector("#ny-adresse");
+
+    window.ADRESSEVAELGER.combobox(input, app.detailHost.querySelector("#ny-adresse-forslag"), {
+      onChoose: async function (hit) {
+        input.value = hit.titel;
+        try {
+          const position = await window.ADRESSEVAELGER.position(hit);
+
+          map.setView([position.lat, position.lon], LOCATE_ZOOM);
+          locateStatus("Kortet viser nu " + hit.titel + ". Flyt kortet, så nålen står på stedet.");
+        } catch (error) {
+          locateStatus("Adressen kunne ikke findes på kortet. Flyt kortet i stedet.");
+        }
+      },
+      onError: function (failed) {
+        locateStatus(failed ? "Adressesøgningen svarer ikke lige nu. Flyt kortet i stedet." : "");
+      },
+    });
+  }
+
+  function locateStatus(text) {
+    const status = view && view.step === "locate" ? app.detailHost.querySelector("#ny-placering-status") : null;
+
+    if (status) {
+      status.textContent = text;
+    }
+  }
+
+  function locateMe() {
+    locateStatus("Finder din position …");
+    navigator.geolocation.getCurrentPosition(
+      function (position) {
+        if (view && view.step === "locate") {
+          app.map.setView([position.coords.latitude, position.coords.longitude], LOCATE_ZOOM);
+          locateStatus("Kortet viser nu din position. Flyt kortet, hvis nålen ikke står præcis på stedet.");
+        }
+      },
+      function () {
+        locateStatus("Vi kunne ikke finde din position. Søg efter en adresse, eller flyt kortet.");
+      },
+      { enableHighAccuracy: true, timeout: 10000 },
+    );
+  }
+
+  /* The pin is where the place is. Zoomed out it is too coarse, so the map
+   * zooms in first and the user checks it again. */
+  function confirmLocation() {
+    const place = view.place;
+    const map = app.map;
+
+    if (map.getZoom() < LOCATE_ZOOM - 1) {
+      map.setZoom(LOCATE_ZOOM);
+      locateStatus("Kortet er zoomet ind, så placeringen bliver præcis. Se efter, at nålen står på stedet, og vælg Stedet er her igen.");
+
+      return;
+    }
+
+    const centre = map.getCenter();
+
+    place.lat = centre.lat;
+    place.lon = centre.lng;
+    place.nearby = app
+      .places()
+      .filter(function (candidate) {
+        return candidate.kind === place.kind && sameCategory(place, candidate);
+      })
+      .map(function (candidate) {
+        return {
+          id: candidate.id,
+          title: candidate.title,
+          lat: candidate.lat,
+          lon: candidate.lon,
+          metres: Math.round(app.distance(place, candidate)),
+        };
+      })
+      .filter(function (candidate) {
+        return candidate.metres <= NEARBY_METRES;
+      })
+      .sort(function (a, b) {
+        return a.metres - b.metres;
+      })
+      .slice(0, NEARBY_SHOWN);
+
+    if (place.nearby.length) {
+      showNearby();
+    } else {
+      continueNew();
+    }
+  }
+
+  /* A PointOfInterest is a duplicate only of one of the same category, and
+   * one in the user's own words cannot be matched at all. */
+  function sameCategory(place, candidate) {
+    const category = [].concat(place.properties.category || [])[0];
+
+    if (!category) {
+      return true;
+    }
+
+    return category !== window.PLACE_TYPES.OTHER && [].concat(candidate.properties.category || [])[0] === category;
+  }
+
+  function showNearby() {
+    const place = view.place;
+    const count = place.nearby.length;
+
+    renderStep(
+      "nearby",
+      stepNumber(2) +
+        '<h3 class="bidrag__titel" tabindex="-1">Er det et af disse steder?</h3>' +
+        "<p>Der er allerede " +
+        (count === 1 ? "et sted" : count + " steder") +
+        " af samme slags tæt på nålen. Er det et af dem, kan du tilføje eller rette oplysninger om det i stedet.</p>" +
+        '<section class="valgliste" aria-labelledby="ny-taet"><h4 id="ny-taet">Tæt på nålen</h4><ul>' +
+        place.nearby
+          .map(function (near) {
+            const known = app.place(near.id);
+            const distance = near.metres < 1 ? "Under 1 m fra nålen" : near.metres + " m fra nålen";
+            const line = [known ? known.address : "", distance].filter(Boolean).join(" · ");
+
+            return (
+              '<li><button type="button" class="valgliste__raekke" data-action="open-place" data-entity="' + esc(near.id) + '">' +
+              '<span class="valgliste__tekst">' +
+              '<span class="valgliste__navn">' + esc(near.title) + "</span>" +
+              '<span class="valgliste__vaerdi">' + esc(line) + "</span>" +
+              "</span>" +
+              '<span class="valgliste__handling">Vis' + icon("chevron") + "</span>" +
+              "</button></li>"
+            );
+          })
+          .join("") +
+        "</ul></section>" +
+        '<div class="bidrag-send">' +
+        '<button type="button" class="knap knap--primaer" data-action="new-confirmed">Nej, det er et nyt sted</button>' +
+        "</div>",
+    );
+  }
+
+  function continueNew() {
+    view.focus = null;
+    if (session()) {
+      showForm();
+    } else {
+      showLogin();
+    }
+  }
+
+  /* The pin while the user places the new place; after that a marker where
+   * it was placed, until the flow ends. */
+  function syncMap() {
+    const place = view && view.place && view.place.isNew ? view.place : null;
+    const locating = Boolean(place) && view.step === "locate";
+
+    centrePin.hidden = !locating;
+    document.body.classList.toggle("ny-placering", locating);
+
+    if (newMarker) {
+      newMarker.remove();
+      newMarker = null;
+    }
+    if (place && !locating && view.step !== "type" && place.lat !== null) {
+      newMarker = L.marker([place.lat, place.lon], {
+        icon: app.markerIcon(place, true),
+        keyboard: false,
+        interactive: false,
+        zIndexOffset: 2000,
+      }).addTo(app.map);
+    }
+  }
+
   /* Login (mock) ----------------------------------------------------------- */
 
   /* One way in, MitID, as citizens log in to the municipality elsewhere. */
   function showLogin() {
     renderStep(
       "login",
-      '<h3 class="bidrag__titel" tabindex="-1">Log ind for at tilføje oplysninger</h3>' +
+      '<h3 class="bidrag__titel" tabindex="-1">' +
+        (view.flow === "new" ? "Log ind for at tilføje stedet" : "Log ind for at tilføje oplysninger") +
+        "</h3>" +
         "<p>Vi beder dig logge ind med MitID, så vi kan takke dig for dit bidrag og altid vide, hvor en oplysning kommer fra.</p>" +
         demoNote("Der logges ikke rigtigt ind, og intet sendes nogen steder.") +
         '<div class="bidrag-login">' +
@@ -1355,10 +1930,14 @@ window.CONTRIBUTE = (function () {
       return;
     }
 
+    const isNew = Boolean(place.isNew);
+
     renderStep(
       "form",
-      '<h3 class="bidrag__titel" tabindex="-1">Tilføj eller ret oplysninger</h3>' +
+      (isNew ? stepNumber(3) : "") +
+        '<h3 class="bidrag__titel" tabindex="-1">' + (isNew ? "Fortæl om stedet" : "Tilføj eller ret oplysninger") + "</h3>" +
         placeHeader(place) +
+        (isNew ? "<p>Udfyld det, du ved. Lad resten stå tomt.</p>" : "") +
         '<p class="bidrag-bruger">' +
         icon("user") +
         "<span>Logget ind som " +
@@ -1374,7 +1953,9 @@ window.CONTRIBUTE = (function () {
           })
           .join("") +
         "</div>" +
-        '<button type="button" class="link-knap bidrag-mere" data-action="choose">' + icon("plus") + "Tilføj eller ret mere</button>" +
+        (isNew
+          ? ""
+          : '<button type="button" class="link-knap bidrag-mere" data-action="choose">' + icon("plus") + "Tilføj eller ret mere</button>") +
         textareaField("bidrag-note", "Hvordan ved du det? (valgfrit)", draft.note, null, {
           hint: "Fx: Jeg bruger pladsen hver uge. Det hjælper os, når vi gennemgår dit forslag.",
           data: "data-note",
@@ -1389,7 +1970,7 @@ window.CONTRIBUTE = (function () {
         '<p class="bidrag-privat">Aarhus Kommune gemmer, hvem du er, og hvornår du har bidraget, så vi altid kan se, hvor en oplysning kommer fra. Det gælder også, hvis du ikke viser dit navn. Dit navn vises aldrig uden dit samtykke.</p>' +
         '<div class="bidrag-send">' +
         '<button type="button" class="knap knap--primaer" data-action="preview" id="bidrag-videre">Se forslaget</button>' +
-        '<p class="felt__hjaelp" id="bidrag-videre-hjaelp">Udfyld mindst én af tingene ovenfor.</p>' +
+        '<p class="felt__hjaelp" id="bidrag-videre-hjaelp"' + (isNew ? " hidden" : "") + ">Udfyld mindst én af tingene ovenfor.</p>" +
         '<div id="bidrag-opsummering">' +
         summary(draft) +
         "</div>" +
@@ -1449,11 +2030,15 @@ window.CONTRIBUTE = (function () {
         .join("");
     }
 
+    // On a new place every field is there from the start, and empty is
+    // enough to leave one out.
     return (
       '<div class="punkt">' +
       body +
-      '<button type="button" class="link-knap punkt__fjern" data-action="unpick" data-item="' + esc(key) + '"' +
-      ' aria-label="Fjern ' + esc(name) + ' fra forslaget">Fjern fra forslaget</button>' +
+      (place.isNew
+        ? ""
+        : '<button type="button" class="link-knap punkt__fjern" data-action="unpick" data-item="' + esc(key) + '"' +
+          ' aria-label="Fjern ' + esc(name) + ' fra forslaget">Fjern fra forslaget</button>') +
       "</div>"
     );
   }
@@ -1585,9 +2170,10 @@ window.CONTRIBUTE = (function () {
     );
   }
 
-  function radio(name, id, value, label, checked, data) {
+  /* `hidden` hides the option, for a list narrowed by a search. */
+  function radio(name, id, value, label, checked, data, hidden) {
     return (
-      '<label class="valg__mulighed" for="' + id + '">' +
+      '<label class="valg__mulighed" for="' + id + '"' + (hidden ? " hidden" : "") + ">" +
       '<input type="radio" name="' + name + '" id="' + id + '" value="' + esc(value) + '"' +
       (checked ? " checked" : "") + (data ? " " + data : "") + " />" +
       esc(label) + "</label>"
@@ -1806,25 +2392,28 @@ window.CONTRIBUTE = (function () {
 
   /* Preview ---------------------------------------------------------------- */
 
+  /* The place's properties with the changes laid over them. */
+  function withChanges(place, changes) {
+    return changes.reduce(function (properties, change) {
+      return C.write(properties, change.attribute, change.incorrect ? undefined : change.value);
+    }, place.properties);
+  }
+
   function showPreview() {
     const place = view.place;
     const draft = draftFor(place);
     const person = session();
     const result = collect(place, draft);
     const type = entityType(place);
-    let properties = place.properties;
-
-    result.changes.forEach(function (change) {
-      properties = C.write(properties, change.attribute, change.incorrect ? undefined : change.value);
-    });
-
-    const described = place.source.describe(properties);
+    const described = place.source.describe(withChanges(place, result.changes));
     const attributes = described.attributes || {};
 
     renderStep(
       "preview",
       '<h3 class="bidrag__titel" tabindex="-1">Sådan ser stedet ud med dit forslag</h3>' +
-        "<p>Når forslaget er godkendt, ser stedet sådan ud på kortet. Det, du har ændret, er markeret.</p>" +
+        (place.isNew
+          ? "<p>Når forslaget er godkendt, kommer stedet på kortet, hvor nålen står. Det, du har udfyldt, er markeret.</p>"
+          : "<p>Når forslaget er godkendt, ser stedet sådan ud på kortet. Det, du har ændret, er markeret.</p>") +
         (picked(draft, "closure") && draft.closure
           ? '<p class="bidrag-besked bidrag-besked--advarsel">' + icon("alert") + "<span>Du melder: " + esc(C.CLOSURES[draft.closure]) + ".</span></p>"
           : "") +
@@ -1892,13 +2481,23 @@ window.CONTRIBUTE = (function () {
     const draft = draftFor(place);
     const person = session();
     const result = collect(place, draft);
+    // A new place is recorded as it will read on the map.
+    const shown = place.isNew ? place.source.describe(withChanges(place, result.changes)) : place;
     const record = {
       id: "bidrag-" + crypto.randomUUID(),
       entityId: place.id,
       entityType: entityType(place),
-      place: { title: place.title, address: [place.address, place.city].filter(Boolean).join(", ") },
+      place: { title: shown.title, address: [shown.address, shown.city].filter(Boolean).join(", ") },
       createdAt: new Date().toISOString(),
       contributor: Object.assign({}, person, { showName: draft.showName }),
+      newPlace: place.isNew
+        ? {
+            location: { type: "Point", coordinates: [place.lon, place.lat] },
+            properties: place.properties,
+            nearby: place.nearby,
+            review: null,
+          }
+        : null,
       changes: result.changes,
       closure: picked(draft, "closure") ? { value: draft.closure, review: null } : null,
       message: picked(draft, "message") ? { text: draft.message.trim(), review: null } : null,
@@ -1918,6 +2517,9 @@ window.CONTRIBUTE = (function () {
     }
 
     discardDraft(place);
+    if (place.isNew) {
+      newPlace = null;
+    }
     showReceipt(record);
   }
 
@@ -1925,23 +2527,29 @@ window.CONTRIBUTE = (function () {
 
   function showReceipt(record) {
     const person = session();
+    const isNew = Boolean(record.newPlace);
 
     renderStep(
       "receipt",
       '<div class="kvittering">' +
         '<span class="kvittering__ikon">' + icon("check") + "</span>" +
         '<h3 class="bidrag__titel" tabindex="-1">Tak, ' + esc(firstName(person.name)) + "</h3>" +
-        '<p role="status">Dit forslag er sendt til gennemgang hos Aarhus Kommune. Når det er godkendt, vises det på kortet' +
+        '<p role="status">Dit forslag er sendt til gennemgang hos Aarhus Kommune. Når det er godkendt, ' +
+        (isNew ? "kommer stedet på kortet" : "vises det på kortet") +
         (record.contributor.showName ? " med dit navn (" + esc(person.displayName) + ")." : ".") +
         "</p>" +
         '<p><span class="status status--pending">' + icon("clock") + esc(C.STATUSES.pending) + "</span></p>" +
         "<p>Du kan følge forslaget under Mine bidrag. Hvis vi ikke kan godkende det, skriver vi hvorfor.</p>" +
         "</div>" +
         '<div class="bidrag-send bidrag-send--raekke">' +
-        '<button type="button" class="knap knap--primaer" data-action="to-place">Tilbage til stedet</button>' +
+        (isNew
+          ? '<button type="button" class="knap knap--primaer" data-action="close">Tilbage til kortet</button>'
+          : '<button type="button" class="knap knap--primaer" data-action="to-place">Tilbage til stedet</button>') +
         '<button type="button" class="knap knap--sekundaer" data-action="mine">Se mine bidrag</button>' +
         "</div>" +
-        '<p><button type="button" class="link-knap bidrag-mere" data-action="choose">' + icon("plus") + "Tilføj eller ret mere</button></p>" +
+        (isNew
+          ? ""
+          : '<p><button type="button" class="link-knap bidrag-mere" data-action="choose">' + icon("plus") + "Tilføj eller ret mere</button></p>") +
         demoNote(
           'Godkend eller afvis forslaget på <a href="./bidrag-gennemgang.html" target="_blank" rel="noopener">gennemgangssiden (åbner i en ny fane)</a>. Kortet her følger med.',
         ),
@@ -1993,11 +2601,18 @@ window.CONTRIBUTE = (function () {
         }),
       );
 
+    if (record.newPlace) {
+      lines.unshift(itemLine("Nyt sted på kortet", "", record.newPlace.review));
+    }
+
+    // A new place that is not approved is not on the map to open.
     return (
       '<li class="mine__bidrag">' +
       '<div class="mine__hoved">' +
-      '<button type="button" class="link-knap mine__sted" data-action="open-place" data-entity="' + esc(record.entityId) + '">' +
-      esc(record.place.title) + "</button>" +
+      (app.place(record.entityId)
+        ? '<button type="button" class="link-knap mine__sted" data-action="open-place" data-entity="' + esc(record.entityId) + '">' +
+          esc(record.place.title) + "</button>"
+        : '<span class="mine__sted">' + esc(record.place.title) + "</span>") +
       statusBadge(status) +
       "</div>" +
       '<p class="mine__meta">' + esc(C.summary(record)) + " · " + esc(C.formatDateTime(record.createdAt)) + "</p>" +
@@ -2065,8 +2680,15 @@ window.CONTRIBUTE = (function () {
     } else if (action === "back") {
       back();
     } else if (action === "close") {
-      view = null;
-      app.closeDetail();
+      closeFlow();
+    } else if (action === "new-type") {
+      chooseType();
+    } else if (action === "locate-me") {
+      locateMe();
+    } else if (action === "new-here") {
+      confirmLocation();
+    } else if (action === "new-confirmed") {
+      continueNew();
     } else if (action === "mitid") {
       showMitid();
     } else if (action === "approve-mitid") {
@@ -2087,12 +2709,14 @@ window.CONTRIBUTE = (function () {
       }
     } else if (action === "logout") {
       // Unsent drafts belong to the person who wrote them, not to the next
-      // one to log in on this browser.
+      // one to log in on this browser; so does a new place's location.
       signOut();
       Array.from(drafts.keys()).forEach(function (id) {
         discardDraft({ id: id });
       });
       ratingDrafts.clear();
+      newPlace = null;
+      typeChoice = emptyTypeChoice();
       backToPlace();
     } else if (action === "mine") {
       if (!view) {
@@ -2203,6 +2827,16 @@ window.CONTRIBUTE = (function () {
 
       return;
     }
+    if (view && view.step === "type") {
+      if (event.target.dataset.typeQuery !== undefined) {
+        typeChoice.query = event.target.value;
+        filterTypes();
+      } else if (event.target.dataset.typeText !== undefined) {
+        typeChoice.text = event.target.value;
+      }
+
+      return;
+    }
     if (!view || view.step !== "form") {
       return;
     }
@@ -2246,6 +2880,23 @@ window.CONTRIBUTE = (function () {
     }
 
     if (!view) {
+      return;
+    }
+
+    // A choice in the type step can show or hide the list of other types or
+    // the text field, so the step is drawn again with focus on the choice.
+    if (view.step === "type") {
+      if (target.dataset.typeChoice !== undefined) {
+        typeChoice.choice = target.value;
+        delete view.errors["ny-type"];
+      } else if (target.dataset.typeOther !== undefined) {
+        typeChoice.other = target.value;
+        delete view.errors["ny-andet"];
+      } else {
+        return;
+      }
+      showType({ focus: target.id });
+
       return;
     }
 

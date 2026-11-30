@@ -4,6 +4,12 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>Gennemgang af bidrag — Enter</title>
+    <link
+      rel="stylesheet"
+      href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"
+      integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY="
+      crossorigin=""
+    />
     <link rel="stylesheet" href="./css/page.css" />
     <link rel="stylesheet" href="./css/leaflet-app.css" />
     <link rel="stylesheet" href="./css/gennemgang.css" />
@@ -20,10 +26,10 @@
         </p>
         <h1>Gennemgang af bidrag</h1>
         <p class="page-intro__text">
-          Borgere kan udfylde manglende oplysninger, rette fejl, sende fotos og
-          melde et sted lukket. Her godkender eller afviser sagsbehandleren hver
-          del for sig. Det godkendte vises på kortet med borgerens navn, hvis
-          borgeren har sagt ja til det.
+          Borgere kan udfylde manglende oplysninger, rette fejl, sende fotos,
+          melde et sted lukket og tilføje et nyt sted. Her godkender eller
+          afviser sagsbehandleren hver del for sig. Det godkendte vises på
+          kortet med borgerens navn, hvis borgeren har sagt ja til det.
         </p>
 
         <div class="demo-notice" role="note" aria-labelledby="demo-notice-title">
@@ -95,9 +101,16 @@
       </dialog>
     </main>
 
+    <script
+      src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"
+      integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo="
+      crossorigin=""
+    ></script>
     <script src="./js/maps/parking-spot.js"></script>
     <script src="./js/maps/public-toilet.js"></script>
     <script src="./js/maps/bench.js"></script>
+    <script src="./js/maps/place-types.js"></script>
+    <script src="./js/maps/point-of-interest.js"></script>
     <script src="./js/contributions.js"></script>
     <script src="./js/gennemgang.js"></script>
   </body>

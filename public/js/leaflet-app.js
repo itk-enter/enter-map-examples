@@ -46,6 +46,7 @@
   };
 
   const state = {
+    sets: [],
     places: [],
     visible: [],
     query: "",
@@ -173,11 +174,32 @@
     return Object.assign(source.describe(properties), { properties: properties });
   }
 
-  /* Describes every place again, after a plugin's transform has changed. */
-  function rebuild() {
-    state.places.forEach(function (place) {
-      Object.assign(place, describePlace(place.feature, place.source));
+  /* The places of every source, through a plugin's `app.features`. A place
+   * that was there before keeps its object, so a plugin holding it sees the
+   * new text. */
+  function buildPlaces() {
+    const known = new Map(
+      state.places.map(function (place) {
+        return [place.id, place];
+      }),
+    );
+
+    return state.sets.flatMap(function (features, setIndex) {
+      const source = SOURCES[setIndex];
+
+      return app.features(features, source).map(function (feature, index) {
+        const place = toPlace(feature, source, index);
+        const old = known.get(place.id);
+
+        return old ? Object.assign(old, place) : place;
+      });
     });
+  }
+
+  /* Builds the places again, after a plugin's transform or features have
+   * changed. */
+  function rebuild() {
+    state.places = buildPlaces();
     render();
   }
 
@@ -457,6 +479,16 @@
     }
   }
 
+  /* Opens the overlay empty, for a plugin to fill: a flow that starts from
+   * no place. Focus goes back to `returnFocusTo` when it closes. */
+  function openPanel(returnFocusTo) {
+    state.selected = null;
+    state.returnFocusTo = returnFocusTo || dom.search;
+    renderMarkers();
+    dom.detail.hidden = false;
+    document.body.classList.add("detalje-aaben");
+  }
+
   document.addEventListener("keydown", function (event) {
     if (event.key === "Escape" && !dom.detail.hidden) {
       closeDetail();
@@ -534,12 +566,17 @@
   let resolveLoaded;
 
   /* What a plugin gets. `transform(properties, feature, source)` returns the
-   * properties to describe; the default leaves them alone. */
+   * properties to describe, and `features(features, source)` the features of
+   * a source; the defaults leave them alone. */
   const app = {
     config: CONFIG,
+    map: map,
     detailHost: dom.detail,
     transform: function (properties) {
       return properties;
+    },
+    features: function (features) {
+      return features;
     },
     loaded: new Promise(function (resolve) {
       resolveLoaded = resolve;
@@ -549,14 +586,20 @@
         return candidate.id === id;
       });
     },
+    places: function () {
+      return state.places;
+    },
     selected: function () {
       return dom.detail.hidden ? null : app.place(state.selected);
     },
     select: select,
     openDetail: openDetail,
+    openPanel: openPanel,
     closeDetail: closeDetail,
     rebuild: rebuild,
     renderFacts: renderFacts,
+    markerIcon: markerIcon,
+    distance: distanceInMetres,
     escapeHtml: escapeHtml,
   };
 
@@ -568,6 +611,11 @@
 
   Promise.all(
     SOURCES.map(function (source) {
+      // A source with no snapshot starts empty; a plugin's `features` fills it.
+      if (!source.url) {
+        return Promise.resolve([]);
+      }
+
       return fetch(source.url)
         .then(function (response) {
           return response.json();
@@ -584,11 +632,8 @@
       });
     })
     .then(function (sets) {
-      state.places = sets.flatMap(function (features, setIndex) {
-        return features.map(function (feature, index) {
-          return toPlace(feature, SOURCES[setIndex], index);
-        });
-      });
+      state.sets = sets;
+      state.places = buildPlaces();
       updateGate();
       render();
       resolveLoaded();

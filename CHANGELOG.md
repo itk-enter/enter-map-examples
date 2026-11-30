@@ -29,6 +29,11 @@ All notable changes to this project are documented here, following
 - A 5-star rating with an optional comment on every place on `bidrag.html`,
   given after a mock MitID login under visible guidelines and shown only once
   approved; the place shows the average and the newest comments.
+- "Tilføj et nyt sted" on `bidrag.html`: citizens choose a type, place a pin
+  on the map and add what they know. Places of the same type near the pin
+  are shown first, to avoid duplicates. Types other than parking, toilets
+  and benches are found by search or written in the user's own words, and
+  approved ones show under "Andre steder".
 - `faciliteter.html`: Enter's merged handicap parking and merged toilets,
   and the benches, on one map with a checkbox each, linked from the front
   page. The row and detail text per data model moves to `parking-spot.js`,
